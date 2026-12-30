@@ -253,6 +253,7 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
     const hasAttachments = Boolean(attachments && attachments.length > 0)
     if ((!trimmed && !hasAttachments) || isLoading) return
 
+    let placeholderId: string | undefined
     const snapshot = contextRef.current
     setIsLoading(true)
     setError(null)
@@ -289,9 +290,9 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
         // Mark this session as internally created so we don't clear messages when config updates
         internallyCreatedSessionsRef.current.add(currentSessionId)
 
-        // Don't trigger session loading effect by updating sessionId here
-        // We'll update it after the message is sent to avoid clearing messages
-        // setSessionId(currentSessionId)
+        // A fresh session has no prior history. Keep its ID even if the first stream fails.
+        lastLoadedSessionIdRef.current = currentSessionId
+        setSessionId(currentSessionId)
 
         // Call onSessionCreated callback if provided
         if (config.onSessionCreated) {
@@ -326,6 +327,7 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
         sessionId: currentSessionId
       }
 
+      placeholderId = assistantMessage.id
       setMessages(prev => [...prev, assistantMessage])
 
       const paintAssistant = (patch: Partial<Message>) => {
@@ -403,17 +405,16 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
         snapshot.deliveredTo.add(currentSessionId)
       }
 
-      // Update sessionId after message is complete to avoid clearing messages
-      if (currentSessionId && currentSessionId !== sessionId) {
-        setSessionId(currentSessionId)
-      }
-
       // Call onMessage callback if provided
       if (config.onMessage) {
         config.onMessage(assistantMessage)
       }
 
     } catch (err) {
+      // Remove only the failed stream's empty typing bubble, preserving partial replies.
+      if (placeholderId) {
+        setMessages(prev => prev.filter(m => m.id !== placeholderId || m.content.trim() || m.toolActivity))
+      }
       const errorMessage = err instanceof Error ? err.message : 'Failed to send message'
       setError(errorMessage)
 

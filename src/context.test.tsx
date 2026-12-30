@@ -178,3 +178,34 @@ it('returns to an already primed session and resets delivery on navigation', asy
     ['s1', 'new'], ['s2', 'new'], ['s1', undefined]
   ])
 })
+
+it.each(['manual', 'automatic'])('reuses the session after a failed %s first send', async mode => {
+  const onSessionCreated = vi.fn()
+  vi.mocked(fetch)
+    .mockResolvedValueOnce(Response.json({ id: 's1' }))
+    .mockImplementationOnce(async (_, init) => {
+      requests.push(JSON.parse(init?.body as string))
+      return new Response('data: {"type":"error_final"}\n\n')
+    })
+  const { result, rerender } = renderHook((initialContext: string) => useOrdifyChat({
+    ...base, sessionId: undefined, initialContext, onSessionCreated,
+    quickQuestions: mode === 'manual' ? base.quickQuestions : []
+  }), { initialProps: 'old' })
+  const send = (text: string) => act(async () => { await result.current.sendMessage(text) })
+  if (mode === 'manual') await send('first')
+  await waitFor(() => expect(result.current.error).toBeTruthy())
+  const first = mode === 'manual' ? 'first' : 'Hi'
+  const retryContext = mode === 'manual' ? 'new' : 'old'
+  rerender(retryContext)
+  await send('retry')
+  await send('next')
+  const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+  expect(urls.filter(url => url.endsWith('/sessions'))).toHaveLength(1)
+  expect(urls.some(url => url.endsWith('/with-messages'))).toBe(false)
+  expect(onSessionCreated).toHaveBeenCalledOnce()
+  expect(result.current.sessionId).toBe('s1')
+  expect(result.current.messages.map(m => m.content)).toEqual([first, 'retry', 'Reply', 'next', 'Reply'])
+  expect(requests.map(r => [r.sessionId, r.message, r.context])).toEqual([
+    ['s1', first, 'old'], ['s1', 'retry', retryContext], ['s1', 'next', undefined]
+  ])
+})
