@@ -120,7 +120,12 @@ it('keeps the latest navigation pending while the previous request completes', a
   await act(async () => {})
   let finish!: () => void
   const stream = new ReadableStream<Uint8Array>({
-    start(controller) { finish = () => controller.close() }
+    start(controller) {
+      finish = () => {
+        controller.enqueue(new TextEncoder().encode('data: {"type":"stream","text":"Reply"}\n\n'))
+        controller.close()
+      }
+    }
   })
   vi.mocked(fetch).mockResolvedValueOnce(new Response(stream))
   let sending!: Promise<void>
@@ -133,4 +138,43 @@ it('keeps the latest navigation pending while the previous request completes', a
   })
   await act(async () => { await result.current.sendMessage('next') })
   expect(requests).toMatchObject([{ message: 'next', context: 'three', sessionId: 's1' }])
+})
+
+it.each([
+  ['terminal error', 'data: {"type":"error_final","text":"Failed","sessionId":"s1"}\n\n'],
+  ['partial reply then error', 'data: {"type":"stream","text":"Partial"}\n\ndata: {"type":"error","done":true}'],
+  ['empty response', ''],
+  ['done without a reply', 'data: [DONE]\n\n']
+])('retains context after %s', async (_, body) => {
+  const onError = vi.fn()
+  const onMessage = vi.fn()
+  const { result } = renderHook(() => useOrdifyChat({ ...base, onError, onMessage }))
+  await act(async () => {})
+  vi.mocked(fetch).mockImplementationOnce(async (_, init) => {
+    requests.push(JSON.parse(init?.body as string))
+    return new Response(body)
+  })
+  await act(async () => { await result.current.sendMessage('hello') })
+  await act(async () => { await result.current.sendMessage('retry') })
+  expect(requests.map(r => r.context)).toEqual(['old', 'old'])
+  expect(onError).toHaveBeenCalledOnce()
+  expect(onMessage).toHaveBeenCalledOnce()
+})
+
+it('returns to an already primed session and resets delivery on navigation', async () => {
+  const { result, rerender } = renderHook(
+    props => useOrdifyChat({ ...base, ...props }),
+    { initialProps: { sessionId: 's1', initialContext: 'old' } }
+  )
+  for (const initialContext of ['old', 'new']) {
+    for (const sessionId of ['s1', 's2', 's1']) {
+      rerender({ sessionId, initialContext })
+      await act(async () => {})
+      await act(async () => { await result.current.sendMessage('hello') })
+    }
+  }
+  expect(requests.map(r => [r.sessionId, r.context])).toEqual([
+    ['s1', 'old'], ['s2', 'old'], ['s1', undefined],
+    ['s1', 'new'], ['s2', 'new'], ['s1', undefined]
+  ])
 })

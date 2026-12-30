@@ -240,10 +240,10 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
   }, [])
 
   // Each change gets its own snapshot so an older response cannot consume a newer page.
-  const contextRef = useRef<{ value?: string; deliveredTo?: string }>({ value: config.initialContext })
+  const contextRef = useRef({ value: config.initialContext, deliveredTo: new Set<string>() })
   useEffect(() => {
     if (contextRef.current.value !== config.initialContext) {
-      contextRef.current = { value: config.initialContext }
+      contextRef.current = { value: config.initialContext, deliveredTo: new Set<string>() }
     }
   }, [config.initialContext])
 
@@ -307,7 +307,7 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
       // Send message and handle streaming response
       isStreamingRef.current = true
       const requestContext = context ?? (
-        snapshot.deliveredTo === currentSessionId ? undefined : snapshot.value
+        snapshot.deliveredTo.has(currentSessionId) ? undefined : snapshot.value
       )
       const stream = await apiClientRef.current!.sendMessage(
         trimmed || '(see attachments)',
@@ -345,6 +345,9 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
         events: ReturnType<typeof drainSseBuffer>['events']
       ): Promise<boolean> => {
         for (const response of events) {
+          if (response.type === 'error') {
+            throw new Error('The assistant could not complete the response. Please try again.')
+          }
           if (response.type === 'done') {
             return true
           }
@@ -392,8 +395,13 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
         }
       }
 
-      // Keep context pending on request or stream failure, or an explicit override.
-      if (requestContext === snapshot.value) snapshot.deliveredTo = currentSessionId
+      if (!assistantMessage.content.trim()) {
+        throw new Error('The assistant returned an empty response. Please try again.')
+      }
+
+      if (requestContext && requestContext === snapshot.value) {
+        snapshot.deliveredTo.add(currentSessionId)
+      }
 
       // Update sessionId after message is complete to avoid clearing messages
       if (currentSessionId && currentSessionId !== sessionId) {

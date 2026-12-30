@@ -333,6 +333,10 @@ export function parseStreamingResponse(chunk: string): StreamingResponse | null 
         return { text: '', sessionId: '', type: 'done' }
       }
       const parsed = JSON.parse(data) as Record<string, unknown>
+      // A terminal error can also carry the done flag.
+      if (parsed.type === 'error_final' || parsed.type === 'error' || (!parsed.type && parsed.error)) {
+        return { text: '', sessionId: (parsed.sessionId as string) || '', type: 'error' }
+      }
       if (parsed.done) {
         return { text: '', sessionId: (parsed.sessionId as string) || '', type: 'done' }
       }
