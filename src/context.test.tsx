@@ -1,0 +1,136 @@
+import { StrictMode } from 'react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { InlineChat } from './components/InlineChat'
+import { EmbeddedChat } from './components/EmbeddedChat'
+import { FloatingChat } from './components/FloatingChat'
+import { useOrdifyChat } from './hooks/useOrdifyChat'
+import { useOrdifyConfig } from './hooks/useOrdifyConfig'
+import './standalone'
+
+const base = {
+  agentId: 'agent', publishableKey: 'pk_live_test', sessionId: 's1',
+  quickQuestions: ['Ask me'], initialContext: 'old'
+}
+const requests: { message: string; context?: string; sessionId: string }[] = []
+let fail = false
+
+beforeEach(() => {
+  requests.length = 0
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
+  fail = false
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: { body: string }) => {
+    if (url.endsWith('/sessions')) return Response.json({ id: 's1' })
+    if (url.endsWith('/with-messages')) return Response.json({ session: { id: 's1' }, messages: [] })
+    requests.push(JSON.parse(init.body))
+    if (fail) throw new Error('offline')
+    return new Response('data: {"type":"stream","text":"Reply","sessionId":"s1"}\n\n')
+  }))
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+function typeMessage() {
+  const input = screen.getByRole('textbox')
+  fireEvent.change(input, { target: { value: 'Typed' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+}
+
+for (const Chat of [InlineChat, EmbeddedChat, FloatingChat]) {
+  const Widget = ({ page }: { page: string }) => {
+    const config = useOrdifyConfig({ ...base, sessionId: undefined, initialContext: page })
+    const chat = useOrdifyChat(config)
+    return <Chat config={config} chat={chat} />
+  }
+
+  it.each(['Typed', 'Ask me'])(Chat.name + ' sends current context with %s', async message => {
+    const view = render(<Widget page="old" />)
+    if (Chat === FloatingChat) fireEvent.click(screen.getByLabelText('Open chat'))
+    view.rerender(<Widget page="new" />)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(requests).toHaveLength(0)
+    const question = screen.getByText('Ask me')
+    if (message === 'Typed') typeMessage()
+    else fireEvent.click(question)
+    await screen.findByText('Reply')
+    expect(requests).toMatchObject([{ message, context: 'new', sessionId: 's1' }])
+    expect(screen.queryByText('new')).toBeNull()
+  })
+}
+
+it('retries failed context and consumes it once per change', async () => {
+  const { result, rerender } = renderHook((initialContext: string) =>
+    useOrdifyChat({ ...base, initialContext }), { initialProps: 'one' })
+  await act(async () => {})
+  const send = () => act(async () => { await result.current.sendMessage('hello') })
+  fail = true
+  await send()
+  fail = false
+  await send()
+  await send()
+  rerender('two')
+  await send()
+  await send()
+  expect(requests.map(r => r.context)).toEqual(['one', 'one', undefined, 'two', undefined])
+})
+
+it('updates standalone context without losing chat history or priming again', async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const mount = () => window.OrdifyChatWidget.mount(container, { ...base, mode: 'embedded' })
+  let widget!: ReturnType<typeof mount>
+  await act(async () => { widget = mount() })
+  fireEvent.click(screen.getByText('Ask me'))
+  await screen.findByText('Reply')
+  await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false))
+  expect(widget).toBeDefined()
+  await act(async () => { widget?.updateContext('next') })
+  expect(screen.getByText('Reply')).toBeTruthy()
+  typeMessage()
+  await waitFor(() => expect(screen.getAllByText('Reply')).toHaveLength(2))
+  expect(requests.map(r => [r.sessionId, r.context])).toEqual([['s1', 'old'], ['s1', 'next']])
+  container.remove()
+})
+
+it('does not prime an active chat on late context changes', async () => {
+  const { result, rerender } = renderHook((initialContext?: string) =>
+    useOrdifyChat({ ...base, quickQuestions: [], initialContext }))
+  await act(async () => {})
+  await act(async () => { await result.current.sendMessage('first') })
+  rerender('late')
+  expect(requests).toHaveLength(1)
+  await act(async () => { await result.current.sendMessage('next') })
+  expect(requests.map(r => [r.message, r.context])).toEqual([['first', undefined], ['next', 'late']])
+})
+
+it('primes a new session only once under StrictMode without quick questions', async () => {
+  const { result } = renderHook(() =>
+    useOrdifyChat({ ...base, sessionId: undefined, quickQuestions: [] }), { wrapper: StrictMode })
+  await waitFor(() => expect(result.current.isLoading).toBe(false))
+  await act(async () => { await result.current.sendMessage('next') })
+  expect(requests.map(r => [r.message, r.context])).toEqual([['Hi', 'old'], ['next', undefined]])
+})
+
+it('keeps the latest navigation pending while the previous request completes', async () => {
+  const { result, rerender } = renderHook((initialContext: string) =>
+    useOrdifyChat({ ...base, initialContext }), { initialProps: 'one' })
+  await act(async () => {})
+  let finish!: () => void
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { finish = () => controller.close() }
+  })
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(stream))
+  let sending!: Promise<void>
+  act(() => { sending = result.current.sendMessage('first') })
+  rerender('two')
+  rerender('three')
+  await act(async () => {
+    finish()
+    await sending
+  })
+  await act(async () => { await result.current.sendMessage('next') })
+  expect(requests).toMatchObject([{ message: 'next', context: 'three', sessionId: 's1' }])
+})

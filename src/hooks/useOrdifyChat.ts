@@ -239,12 +239,21 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
     await apiClientRef.current.exportMessagePdf(content, filename)
   }, [])
 
+  // Each change gets its own snapshot so an older response cannot consume a newer page.
+  const contextRef = useRef<{ value?: string; deliveredTo?: string }>({ value: config.initialContext })
+  useEffect(() => {
+    if (contextRef.current.value !== config.initialContext) {
+      contextRef.current = { value: config.initialContext }
+    }
+  }, [config.initialContext])
+
   const sendMessage = useCallback(
     async (content: string, context?: string, attachments?: AttachmentItem[]) => {
     const trimmed = content.trim()
     const hasAttachments = Boolean(attachments && attachments.length > 0)
     if ((!trimmed && !hasAttachments) || isLoading) return
 
+    const snapshot = contextRef.current
     setIsLoading(true)
     setError(null)
 
@@ -297,10 +306,13 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
 
       // Send message and handle streaming response
       isStreamingRef.current = true
+      const requestContext = context ?? (
+        snapshot.deliveredTo === currentSessionId ? undefined : snapshot.value
+      )
       const stream = await apiClientRef.current!.sendMessage(
         trimmed || '(see attachments)',
         currentSessionId,
-        context,
+        requestContext,
         attachmentSnapshot
       )
       const reader = stream.getReader()
@@ -380,6 +392,9 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
         }
       }
 
+      // Keep context pending on request or stream failure, or an explicit override.
+      if (requestContext === snapshot.value) snapshot.deliveredTo = currentSessionId
+
       // Update sessionId after message is complete to avoid clearing messages
       if (currentSessionId && currentSessionId !== sessionId) {
         setSessionId(currentSessionId)
@@ -423,6 +438,7 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
     if ((config.initialMessage || config.initialContext) &&
       shouldSendInitial &&
       !hasInitialized &&
+      !hasSessionStarted &&
       !isLoading &&
       !isLoadingHistory &&
       !initialMessageSentRef.current &&
@@ -431,33 +447,9 @@ export function useOrdifyChat(config: OrdifyConfig): UseOrdifyChatReturn {
       setHasInitialized(true)
       initialMessageSentRef.current = true
 
-      // Determine what message to send and what context to include
-      let messageToSend: string
-      let contextToSend: string | undefined
-
-      if (config.initialMessage && config.initialContext) {
-        // Both provided: send message + context
-        messageToSend = config.initialMessage
-        contextToSend = config.initialContext
-      } else if (config.initialMessage) {
-        // Only message provided: send message only (backward compatible)
-        messageToSend = config.initialMessage
-        contextToSend = undefined
-      } else if (config.initialContext) {
-        // Only context provided: send default greeting + context
-        messageToSend = "Hi"
-        contextToSend = config.initialContext
-      } else {
-        // Neither provided: do nothing
-        return
-      }
-
-      // Use setTimeout to avoid dependency loop
-      setTimeout(() => {
-        sendMessage(messageToSend, contextToSend)
-      }, 0)
+      void sendMessage(config.initialMessage || 'Hi')
     }
-  }, [config.initialMessage, config.initialContext, hasInitialized, isLoading, isLoadingHistory, hasExistingMessages, sessionId, config.sessionId, sendMessage])
+  }, [config.initialMessage, config.initialContext, config.quickQuestions, hasSessionStarted, hasInitialized, isLoading, isLoadingHistory, hasExistingMessages, sessionId, config.sessionId, sendMessage])
 
   return {
     messages,
