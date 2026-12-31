@@ -347,6 +347,20 @@ The `quickQuestions` prop enables a welcome screen that displays before the chat
 
 **Note**: When `quickQuestions` are provided, the welcome screen is displayed before the session starts. Users must select a question or type a custom message to begin chatting. The `initialMessage` prop is automatically skipped when `quickQuestions` are present.
 
+#### Updating page context in a single-page app
+
+With quick questions, the welcome screen stays visible until the visitor types or picks a question. The first chat request includes the latest `initialContext`. Without quick questions, the automatic greeting can carry it instead.
+
+In React, update the `initialContext` prop on the mounted component. For standalone embeds, keep the handle returned by `mount` and call it when the route changes.
+
+```js
+const widget = window.OrdifyChatWidget.mount(container, config)
+// Inside your router's navigation callback
+widget?.updateContext(newPageContext)
+```
+
+The next send includes the latest changed value once per session. A failed send leaves it pending for the next attempt. Updating context keeps the conversation open and sends no extra greeting during an active chat. Pass `undefined` to clear a pending value. Only send information safe to share with the agent. Stored conversation history can take precedence over supplied context on the server.
+
 ### Theme-Aware Defaults
 
 When no `primaryColor` is specified, the header automatically adapts:

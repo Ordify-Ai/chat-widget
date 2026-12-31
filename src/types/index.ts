@@ -142,7 +142,7 @@ export interface UseOrdifyChatReturn {
 export interface StreamingResponse {
   text: string
   sessionId: string
-  type: 'stream' | 'done' | 'tool'
+  type: 'stream' | 'done' | 'tool' | 'error'
   agentName?: string
   /** When true, `text` is the full visible reply so far, not a delta. */
   replace?: boolean

@@ -48,7 +48,7 @@ function getDataConfig(script: HTMLScriptElement): Partial<OrdifyConfig> {
   return config
 }
 
-function mount(container: HTMLElement | null | undefined, config: OrdifyConfig): void {
+function mount(container: HTMLElement | null | undefined, config: OrdifyConfig) {
   const hasCredential = Boolean(config.publishableKey || config.apiKey)
   if (!config.agentId || !hasCredential) {
     console.error('Ordify Chat Widget: agentId and publishableKey (or legacy apiKey) are required.')
@@ -67,6 +67,11 @@ function mount(container: HTMLElement | null | undefined, config: OrdifyConfig):
   })()
   const root = createRoot(rootEl)
   root.render(React.createElement(OrdifyChat, config))
+  return {
+    updateContext(initialContext?: string) {
+      root.render(React.createElement(OrdifyChat, { ...config, initialContext }))
+    }
+  }
 }
 
 function autoMount(): void {
